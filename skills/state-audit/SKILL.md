@@ -16,9 +16,11 @@ Admit a candidate **only** if at least one holds:
 - 2+ fields jointly encode one lifecycle (booleans, enums, nullable timestamps/errors/payloads, or external DB/queue/file/lease state).
 - 2+ direct storage-write sites (including in-memory state flushed later) mutate one status/stage field without one owning transition function.
 - A persisted status drives an external side effect or crosses a process, network, or privilege boundary (exclude single-pass file writes with no stages).
-- Resource ownership or async ordering depends on an implicit mode (timers, sockets, locks, child processes, retries, or `await` followed by a state write without a sequence/generation guard).
+- Resource ownership or async ordering depends on an implicit mode (timers, sockets, locks, child processes, retries, or `await` followed by a state write).
 
-Drop immediately: single independent UI toggles, orthogonal product types where all combinations are legal (check sum vs product **per axis** with `symbol (path)`), seq/generation-fenced async writes, pure derived values, static startup config, and behavior already enforced upstream or documented as an accepted limit in repo docs. Empty inventory is a valid stop.
+Before trusting a guard, trace what changes or resets its value. Can a stale operation still satisfy the check?
+
+Drop immediately: single independent UI toggles, orthogonal product types where all combinations are legal (check sum vs product **per axis** with `symbol (path)`), pure derived values, static startup config, and behavior already enforced upstream or documented as an accepted limit in repo docs. Empty inventory is a valid stop.
 
 ### Trace and check
 Trace real reads and writes; never infer from names. Before calling anything unguarded or torn, check DB constraints/indexes/triggers, upstream parsers, ownership/`Drop`/RAII sites, filesystem commit markers (atomic rename, `fsync`, lockfiles, manifests), and repo docs. For a delegated invariant, check which callers or bindings enforce it. For every timeout or cancellation boundary, ask: after the caller returns, what work can still produce an effect, and who stops it? Cluster repeated patterns into one row.
