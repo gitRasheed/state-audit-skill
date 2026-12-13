@@ -43,7 +43,7 @@ Every claim cites `symbol (path)` (include `:line` only in an untracked Pass 1 s
 - **Confirmed:** reproduced by a failing test or script (Pass 2).
 - **Traced:** concrete step-by-step path from a real entry point, naming any required configuration; for concurrency, retry, or scheduling bugs, cite why actors overlap or the valid single-thread executor schedule.
 - **Hypothesis:** plausible unguarded gap without a complete reachable path (or crossing out of scope/target). Keep unranked.
-- **Inspected:** read within coverage with no flaw traced (not a clean verdict); write **Checked** only when a named test, repro, or model exercised a specific property, entry point, and bounds (never credit a pure-reducer test with guarding a wiring or integration bug).
+- **Inspected:** read within coverage with no flaw traced (not a clean verdict); write **Checked** only when a named test, repro, or model exercised a specific property, entry point, and bounds (never credit a pure-reducer test with guarding a wiring or integration bug). For guards, verify that an invalid input or transition is actually rejected for the intended reason.
 
 Rate **Risk (Likelihood)**: **High** (irrecoverable production/user data loss, money, auth bypass, stuck irreversible workflow; rerunnable dev/benchmark output is Medium), **Medium** (broken user flow, rerunnable data loss, duplicated non-financial effect, leaked process/resource), **Low** (local UI glitch, redundant state); Likelihood `Common` / `Edge` / `Extreme`.
 
