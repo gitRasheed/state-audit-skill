@@ -1,72 +1,67 @@
 ---
 name: state-audit
-description: "Audit a codebase or module for explicit and implicit state machines, document states, invariants, and transition tables, trace reachable invalid states across retries and concurrency, and fix confirmed bugs one machine per change. Makes no product-code edits by default. Use for /state-audit, 'find implicit state machines', or lifecycle, retry, and concurrency bug hunts. Not for trivial boolean toggles, pure derived values, or speculative framework rewrites."
+description: "Audit explicit and implicit state machines, trace lifecycle and concurrency bugs across retries, and document reachable failures. Use for /state-audit or to find hidden state machines. Audit first. Fix one approved machine per change."
 ---
 
 # State Audit
 
-Find the explicit and implicit state machines in scope, map their states, invariants, and transitions, and prove which invalid states or transitions are actually reachable, including through retries and concurrency.
+## Pass 1. Audit
 
-Pass 1 edits no product code: write one untracked `STATE_MACHINES.md` (or the path the user names) and stop. If committed later, keep it strictly current-state (rewrite fixed sections; never append dated changelog sections). Pass 2 fixes one approved machine at a time behind tests.
+Leave product code untouched. Write one `STATE_MACHINES.md` or the requested file. Keep new reports untracked. Update existing reports in place to reflect current behavior. Omit change logs.
 
-## Pass 1: Audit
+### Find the machines
 
-### Admission gate
-Admit a candidate **only** if at least one holds:
-- 2+ fields jointly encode one lifecycle (booleans, enums, nullable timestamps/errors/payloads, or external DB/queue/file/lease state).
-- 2+ direct storage-write sites (including in-memory state flushed later) mutate one status/stage field without one owning transition function.
-- A persisted status drives an external side effect or crosses a process, network, or privilege boundary (exclude single-pass file writes with no stages).
-- Resource ownership or async ordering depends on an implicit mode (timers, sockets, locks, child processes, retries, or `await` followed by a state write).
+Include a lifecycle when its history constrains the next action, resource ownership, ordering or recovery. One enum with one writer can still allow an illegal transition.
 
-Before trusting a guard, trace what changes or resets its value. Can a stale operation still satisfy the check?
+Trace lifecycles spread across timestamps, errors, queues, files and leases. Look for competing writers, state crossing process, network or privilege boundaries, and work ordered by callbacks, timers or retries. For a write after `await`, ask what could invalidate the result while the caller waits.
 
-Drop immediately: single independent UI toggles, orthogonal product types where all combinations are legal (check sum vs product **per axis** with `symbol (path)`), pure derived values, static startup config, and behavior already enforced upstream or documented as an accepted limit in repo docs. Empty inventory is a valid stop.
+Skip static snapshots, derived values and independent toggles with no lifecycle. Check each axis separately. All four combinations of pinned and archived can be legal even if unarchiving is forbidden. A documented limit excludes only the behavior it covers. An empty inventory is valid.
 
-### Trace and check
-Trace real reads and writes; never infer from names. Before calling anything unguarded or torn, check DB constraints/indexes/triggers, upstream parsers, ownership/`Drop`/RAII sites, filesystem commit markers (atomic rename, `fsync`, lockfiles, manifests), and repo docs. For a delegated invariant, check which callers or bindings enforce it. For every timeout or cancellation boundary, ask: after the caller returns, what work can still produce an effect, and who stops it? Cluster repeated patterns into one row.
+### Trace transitions
+
+Follow real reads and writes from entry points. Check database constraints and conditional writes, upstream parsers, ownership and cleanup, and storage commit markers before reporting a missing guard. Check each relevant path, including alternate callers and bindings.
+
+Before trusting a guard, trace what changes or resets its value. Can a stale operation still satisfy the check? What can change between the check and its effect?
 
 Trace retries and fallbacks as new requests. Can an earlier operation finish last and overwrite a newer result?
 
 When independent events have offsetting effects, check partial combinations. The worst case may occur when only some events happen.
 
-Watch specifically for hazards models routinely miss:
-- Non-terminal states with no exit under crash, cancel, timeout, lease expiry, or restart, and self-blocking borrows/locks that block the consumer from draining capacity.
-- Stale async completions, stale view/ID pointers that reset only on exact match (missing ancestor deletion), and multi-file readers that re-resolve a current/latest pointer per open instead of once per operation (torn across an atomic swap).
-- Orphaned child/grandchild processes, inherited FDs blocking EOF, temp dirs deleted under a live child, weak senders dropped before first poll, detach conflated with cancel, and a teardown step that throws and skips later cleanup.
-- Partial local side effects (e.g. `remove_dir_all`) failing before state updates; DB conditional writes paired with non-atomic external calls (needs outbox or claim-then-recover + idempotency key).
-- Lease expiry without monotonic fencing tokens, at-least-once redelivery, wall-clock TTLs, rolling-deploy enum skew, authority leaks (e.g. public `setStatus` skipping move authorization), and cached or memoized transient errors surviving retries.
-- Guards enforced on only some paths: an invariant a lower layer delegates to callers that some adapters, bindings, or execution modes skip; publishers that validate less than the reader or verifier; and rejection checks that fail open on `NaN`, null, or an errored probe.
-- UI, realtime, and CLI hazards: level-triggered input read as an edge, focus or lifecycle event ordering differing from handler assumptions, one-tick tears across stepped subsystems, and terminal predicates (`done`, `empty`, `victory`) vacuously true before load or spawn.
+- **Timeouts and cleanup.** After the caller returns, what can still produce an effect? Who stops it? Check for orphaned processes, inherited handles blocking EOF and failed cleanup that skips later steps.
+- **Progress.** Can a crash, cancellation, lease expiry or restart leave a state with no exit? Can a lock prevent the consumer from draining a full queue?
+- **Partial effects.** Can one operation fail after changing only part of the state? What will the next reader or retry see? Trace failures between a local write and an external effect. Check for duplicate delivery, writes by expired owners and cached errors that survive retries.
+- **Mixed versions.** Can a reader mix two snapshots by resolving `current` separately for each file? Check for stale references after ancestor deletion and incompatible states during rolling deployments.
+- **Skipped checks.** Look for bypasses through other entry points and rejection checks that accept missing values, `NaN` or failed probes.
+- **Event order.** Check repeated input, focus changes, inconsistent updates within a tick and terminal conditions that hold before loading or spawning.
 
 ### Evidence and risk
-Every claim cites `symbol (path)` (include `:line` only in an untracked Pass 1 snapshot) and one tag:
-- **Confirmed:** reproduced by a failing test or script (Pass 2).
-- **Traced:** concrete step-by-step path from a real entry point, naming any required configuration; for concurrency, retry, or scheduling bugs, cite why actors overlap or the valid single-thread executor schedule.
-- **Hypothesis:** plausible unguarded gap without a complete reachable path (or crossing out of scope/target). Keep unranked.
-- **Inspected:** read within coverage with no flaw traced (not a clean verdict); write **Checked** only when a named test, repro, or model exercised a specific property, entry point, and bounds (never credit a pure-reducer test with guarding a wiring or integration bug). For guards, verify that an invalid input or transition is actually rejected for the intended reason.
 
-Rate **Risk (Likelihood)**: **High** (irrecoverable production/user data loss, money, auth bypass, stuck irreversible workflow; rerunnable dev/benchmark output is Medium), **Medium** (broken user flow, rerunnable data loss, duplicated non-financial effect, leaked process/resource), **Low** (local UI glitch, redundant state); Likelihood `Common` / `Edge` / `Extreme`.
+Cite `symbol (path)` and use one evidence label per claim. Use line numbers only in untracked snapshots.
 
-### Report (`STATE_MACHINES.md`)
-1. **Scope, exclusions, and dropped candidates** (date, commit SHA if in git, 1-phrase drop reasons).
-2. **Summary table:** `# | Machine | Axes (Sum/Product) | Evidence | Top Risk (Likelihood) | Key files | Fix rung`.
-3. **Detailed sections (`Traced` only):** states & external storage, transition table `(from, trigger, who, guard [enforced/none/unknown], to, side effects, symbol (path))`, invariants & exits, trigger path, refactor sketch.
-4. **Unranked hypotheses.**
-5. **Up to 3 next steps** ranked by Risk and Likelihood, then any `Inspected` machines whose invariants depend on interacting schedules, retries, cancellation against queued work, shared caches, or option combinations, each nominated with a concrete untested schedule or option combination for a bounded model or stateful check of the real API even if static reading traced no failure path.
+- **Traced.** Give a path from a real entry point, including configuration and the schedule that makes the failure possible. Explain overlap or show the order on a single executor.
+- **Confirmed.** A failing test or script reproduces the defect.
+- **Hypothesis.** The path is incomplete or crosses an unexamined boundary. Keep it unranked.
+- **Inspected.** Read within scope with no failure traced. This leaves untested schedules open.
+- **Checked.** A named test or model exercised the property without finding a violation. State the entry point and bounds. A reducer test cannot establish that callers use it correctly. For guards, verify that an invalid input or transition is actually rejected for the intended reason.
 
-Stop and ask which single machine (if any) to fix or check first.
+For traced and confirmed findings, rate impact (High, Medium, Low) and likelihood (Common, Edge, Extreme). Explain the harm and trigger. Distinguish irreversible loss from recoverable failures and cosmetic glitches.
 
-## Pass 2: Reproduce and fix (on approval)
+### Report
 
-Fix **one machine per change** (one representative at a time for clusters). Do not add new test or state-machine dependencies unless already in the repo.
-1. **Confirm:** write a failing test/repro for each `Traced` bug on the approved machine (`Confirmed`). If unrunnable on this host (e.g. another OS), keep `Traced (unrunnable on host)`; if runnable and it does not fail, downgrade to `Hypothesis`.
-2. **Pin:** test the transitions the fix touches plus illegal combinations.
-3. **Smallest fix rung:** `0` add missing guard/generation check/conditional write in place -> `1` delete or derive redundant state -> `2` collapse mutually exclusive flags into one enum/union owning its data (keep non-serializable handles like `AbortController` in the runner, not state data; avoid `mem::replace` placeholders and catch-all wildcards) -> `3` centralize transitions (plus outbox/claim-then-recover for DB + external effects) -> `4` state-machine library only for 4+ states with nested/parallel async transitions.
-4. **Preserve contracts:** keep public APIs, ordering, and error messages intact unless approved; state the smallest input whose behavior changes for any non-equivalent refactor. Keep any caller or failure mode the fix leaves exposed (e.g. crash durability) explicit instead of marking the row closed.
+1. State scope and revision. Give short reasons for exclusions. Group repeated patterns.
+2. Use one row per machine. Show its key transition, invariant, evidence, source and any risk. For unresolved interactions, include a concrete untested schedule or input combination beside the relevant machine.
+3. For traced or confirmed defects, include the invariant, external state, failure path, exits and smallest plausible fix. Map transitions as `from | trigger | actor | guard | to | effects | symbol (path)`.
+4. List hypotheses separately. Recommend up to three next steps by impact and likelihood.
 
-## Diagrams and formal checks (on request)
+Stop after the audit unless the user has approved a machine to check or fix.
 
-Pass 1 is text and tables only. When the user asks for visuals or formal checks:
-- **Model first, bugs as overlay:** draw the intended machine (states, normal transitions, exits) as the base graph, even for clean machines. Layer traced hazards on top as annotations (Mermaid) or toggleable overlays/tabs (HTML if explicitly requested).
-- **Match format to shape:** Mermaid `stateDiagram-v2` for lifecycles, `sequenceDiagram` for concurrency/borrow interleavings, State × Event matrix for 5+ states or cross-cutting events.
-- **Installed skills & formal escalation:** hand off to an installed statechart or formal-verification skill if present. Suggest a model checker/prover for a `Traced` concurrency, retry, or invariant hazard tests cannot cover, or for a nominated `Inspected` machine, and replay any counterexample against real code before calling it a bug.
+## Pass 2. Reproduce and fix
+
+- Fix one approved machine per change. Start with one representative of a repeated pattern. Use existing test and state-machine dependencies.
+- Try to reproduce the violation through a real entry point before editing. Verify the critical ordering at the write or the partial effect at the point of failure. If the host or test cannot trigger it, keep `Traced` and record the limitation. If the trigger occurred without the predicted failure, revisit the trace and downgrade or withdraw unsupported claims.
+- Test the affected transitions and illegal combinations. Prefer the smallest fix that restores the invariant. Consider a guard or conditional write, removing redundant state, representing exclusive states as a union, or centralizing transitions. Keep resource handles with their owner. When a write and an external effect can fail independently, consider an outbox or idempotent recovery.
+- Preserve public APIs, ordering and errors unless the user approves a change. For a behavior change, give the smallest input that exposes it. Keep the finding open for any callers or failure modes still exposed.
+
+## Diagrams and formal checks
+
+On request, show the intended lifecycle and overlay traced failures. Use sequence diagrams for interleavings. For formal checks, use `formal-verification` when available and replay model counterexamples against the implementation before reporting a product bug.

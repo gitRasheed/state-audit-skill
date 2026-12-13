@@ -1,47 +1,58 @@
-# state-audit
+# State Audit
 
-An agent skill for finding explicit and implicit state machines in a codebase, mapping their states, invariants, and transition tables in one file, tracing reachable invalid states across retries and concurrency, and fixing confirmed bugs one machine per change.
+[State Audit](skills/state-audit/SKILL.md) helps coding agents find explicit and hidden state machines, trace how they can fail and fix one approved machine at a time. A lifecycle can live in a single enum or span a database row, a retry queue and a lease.
 
-## What it catches
+## Example: a late reply overwrites a newer result
 
-**Before: scattered flags and a stale async race (TypeScript).**
+A profile view starts request A, then request B. B finishes first and displays the right profile. When A finishes, it replaces B’s result.
 
 ```ts
-let loading = false;
-let error: string | null = null;
-let data: User | null = null;
+async function loadProfile(id: string) {
+  const user = await api.getUser(id)
+  state = { kind: "ready", user }
+}
+```
 
-async function fetchUser(id: string) {
-  loading = true;
-  error = null;
+The rule is that only the latest request may update the view. Comparing user IDs would miss two requests for the same profile. Give each attempt its own identity and check it at the write, on both success and failure.
+
+```ts
+type ProfileState =
+  | { kind: "idle" }
+  | { kind: "loading" }
+  | { kind: "ready"; user: User }
+  | { kind: "error"; message: string }
+
+let state: ProfileState = { kind: "idle" }
+
+async function loadProfile(id: string) {
+  const pending = { kind: "loading" } as const
+  state = pending
   try {
-    data = await api.getUser(id); // late reply from request A overwrites request B
-  } catch (e) {
-    error = String(e);            // data from previous user stays non-null alongside error
-  } finally {
-    loading = false;
+    const user = await api.getUser(id)
+    if (state === pending) state = { kind: "ready", user }
+  } catch (error) {
+    if (state === pending) state = { kind: "error", message: String(error) }
   }
 }
 ```
 
-**After (Pass 1 traces the race; Pass 2 confirms it with a test and applies the smallest fix):**
+Each call creates a fresh `pending` object. Once B starts, A’s object no longer matches. To test the fix, complete B first, then resolve or reject A and check that B’s result stays visible.
 
-```ts
-type UserState =
-  | { kind: "idle" }
-  | { kind: "loading"; attemptId: number }
-  | { kind: "ready"; user: User }
-  | { kind: "error"; message: string };
-```
+## How the audit works
 
-Late completions check `state.kind === "loading" && state.attemptId === id` before writing, and `data` cannot coexist with `error`.
+**Pass 1.** The agent leaves product code untouched and writes `STATE_MACHINES.md` or the file you specify. Each machine gets a summary row with its key transition, invariant, evidence and source. Detailed findings show the path from a real entry point, the impact and the smallest plausible fix.
 
-## What makes it low-noise
+| Evidence | What it establishes |
+| --- | --- |
+| Traced | A concrete path and schedule can reach the failure. |
+| Confirmed | A failing test or script reproduces it. |
+| Hypothesis | Part of the path remains uncertain. |
+| Inspected | The agent read the code and traced no failure in scope. |
+| Checked | A named test or model exercised a specific property within stated bounds and found no violation. |
 
-- **Mechanical admission gate:** admits a candidate only when 2+ fields jointly encode one lifecycle, 2+ storage writes mutate one status field, a persisted status crosses a process/network boundary or triggers external effects, or async/resource ownership depends on an implicit mode. Drops independent toggles and orthogonal flags.
-- **Strict evidence split:** separates `Confirmed` (reproduced by a failing test), `Traced` (`symbol (path)` with overlap rationale), `Hypothesis` (unranked), `Inspected` (read-only), and `Checked` (exercised by a named test or model).
-- **Two passes, small diffs:** Pass 1 edits no product code and writes `STATE_MACHINES.md`. Pass 2 fixes one approved machine at a time starting from rung 0 (add the missing guard/generation check) before reaching for unions, reducers, or libraries.
-- **Diagrams and formal checks on request:** text and tables by default; Mermaid `stateDiagram-v2` on request, or handoff to installed statechart/model-checking skills when a traced concurrency bug warrants TLC or Lean.
+**Pass 2.** Once you approve a machine, the agent tries to reproduce the failure, tests the affected transitions and makes the smallest fix that restores the invariant. A test that misses the critical ordering leaves the trace open.
+
+On request, the agent can draw the lifecycle or use [Formal Verification](https://github.com/gitRasheed/formal-verification-skill) to check a specific property. It replays model counterexamples against the implementation before reporting a product bug.
 
 ## Install and use
 
