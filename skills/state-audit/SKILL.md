@@ -27,6 +27,8 @@ Trace real reads and writes; never infer from names. Before calling anything ung
 
 Trace retries and fallbacks as new requests. Can an earlier operation finish last and overwrite a newer result?
 
+When independent events have offsetting effects, check partial combinations. The worst case may occur when only some events happen.
+
 Watch specifically for hazards models routinely miss:
 - Non-terminal states with no exit under crash, cancel, timeout, lease expiry, or restart, and self-blocking borrows/locks that block the consumer from draining capacity.
 - Stale async completions, stale view/ID pointers that reset only on exact match (missing ancestor deletion), and multi-file readers that re-resolve a current/latest pointer per open instead of once per operation (torn across an atomic swap).
